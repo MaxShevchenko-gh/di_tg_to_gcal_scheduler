@@ -21,6 +21,16 @@ def _month_from_word(word: str) -> Optional[int]:
     for stem, num in _UA_MONTH_STEMS.items():
         if word.startswith(stem):
             return num
+    # Tolerate a single mistyped letter ("гпудня" for "грудня"), but only when
+    # exactly one stem is that close, so an ambiguous word stays unparsed.
+    close = [
+        num for stem, num in _UA_MONTH_STEMS.items()
+        if len(word) >= len(stem)
+        and sum(a != b for a, b in zip(word, stem)) == 1
+    ]
+    if len(close) == 1:
+        logger.warning('Treating month word %r as a typo of month %d', word, close[0])
+        return close[0]
     return None
 
 # First line format: "Game Title  ЧТ 30 квітня 18-00" (1 or 2 spaces before DOW)
@@ -30,7 +40,7 @@ _HEADER_RE = re.compile(
     r'^(.+?)\s+'                                  # title
     + _DOW + r'\s+'                               # day-of-week (required anchor)
     r'(\d{1,2})\s+'                              # day
-    r'((?:' + '|'.join(_UA_MONTH_STEMS) + r')[а-яіїєґʼ\']*\.?)'  # month: full or abbreviated
+    r'([а-яіїєґʼ\']+\.?)'                       # month word, resolved by _month_from_word
     r'(?:\s+(\d{4}))?\s+'                        # optional year
     r'(\d{1,2})[-:Hh](\d{2})',                   # time  HH-MM / HH:MM
     re.IGNORECASE,
@@ -56,6 +66,9 @@ def parse_event_message(text: str, tz_name: str = 'Europe/Kyiv') -> EventInfo:
     title  = m.group(1).strip()
     day    = int(m.group(2))
     month  = _month_from_word(m.group(3))
+    if month is None:
+        logger.warning('Unknown month %r in header line: %r', m.group(3), first_line)
+        return EventInfo(title=first_line, description=text)
     year   = int(m.group(4)) if m.group(4) else _infer_year(month)
     hour   = int(m.group(5))
     minute = int(m.group(6))

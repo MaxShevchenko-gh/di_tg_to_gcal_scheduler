@@ -8,7 +8,7 @@ so this script works identically locally and in GitHub Actions.
 import asyncio
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
@@ -23,6 +23,10 @@ USERNAME = os.getenv('TELEGRAM_USERNAME', '')
 TIMEZONE = os.getenv('EVENT_TIMEZONE', 'Europe/Kyiv')
 CAL_ID   = os.getenv('GOOGLE_CALENDAR_ID', 'primary')
 LIMIT    = int(os.getenv('SCAN_LIMIT', '300'))
+
+# An unparsed post fails the run only while it is this recent, so one bad post
+# alerts once instead of failing every daily run until it leaves the scan.
+UNPARSED_ALERT_WINDOW = timedelta(days=2)
 
 from calendar_client import CalendarClient
 from event_parser import is_event_poll, user_is_attending, parse_event_message
@@ -42,7 +46,8 @@ async def main():
     async with TelegramClient(session_path, api_id, api_hash) as client:
         print(f'Scanning @{CHANNEL} for events @{USERNAME} is attending…\n')
 
-        created = skipped_past = skipped_exists = unparsed = 0
+        created = skipped_past = skipped_exists = unparsed = unparsed_recent = 0
+        alert_cutoff = datetime.now(timezone.utc) - UNPARSED_ALERT_WINDOW
 
         async for msg in client.iter_messages(CHANNEL, limit=LIMIT):
             if not msg.message:
@@ -53,8 +58,11 @@ async def main():
             event = parse_event_message(msg.message, TIMEZONE)
 
             if event.start_dt is None:
-                print(f'UNPARSED     "{event.title}"  (https://t.me/{CHANNEL}/{msg.id})')
+                recent = msg.date >= alert_cutoff
+                note = '' if recent else '  [older than alert window, not failing]'
+                print(f'UNPARSED     "{event.title}"  (https://t.me/{CHANNEL}/{msg.id}){note}')
                 unparsed += 1
+                unparsed_recent += recent
                 continue
 
             if event.start_dt < datetime.now(timezone.utc):
@@ -76,8 +84,8 @@ async def main():
                 print(f'ERROR        "{event.title}": {exc}')
 
         print(f'\nDone.  Created: {created}  |  Skipped past: {skipped_past}  |  Already exists: {skipped_exists}  |  Unparsed: {unparsed}')
-        if unparsed:
-            sys.exit(1)  # fail the workflow so parse breakages are noticed
+        if unparsed_recent:
+            sys.exit(1)  # fail the workflow so new parse breakages are noticed
 
 
 asyncio.run(main())
